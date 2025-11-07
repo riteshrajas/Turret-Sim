@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Turret Vector Simulator</title>
+    <!-- We'll use Tailwind CSS for easy styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles for the app */
+        body {
+            font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+            overscroll-behavior: none; /* Prevents pull-to-refresh */
+        }
+        canvas {
+            /* Ensure the canvas is sharp on all displays */
+            image-rendering: -moz-crisp-edges;
+            image-rendering: -webkit-crisp-edges;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white m-0 p-0 overflow-hidden">
+
+    <!-- Splash Screen -->
+    <div id="splashScreen" class="fixed inset-0 bg-gray-900 flex items-center justify-center z-50 transition-opacity duration-1000 ease-out">
+        <h1 class="text-3xl font-bold text-white">Powered by Pyintel</h1>
+    </div>
+
+    <!-- The main canvas for our simulation -->
+    <canvas id="simCanvas" class="block"></canvas>
+
+    <!-- Info box to display real-time data -->
+    <div id="infoBox" class="absolute top-4 left-4 bg-gray-800 bg-opacity-80 text-white font-mono p-4 rounded-lg shadow-lg text-sm">
+        <h2 class="font-bold text-base mb-2 text-green-400">Turret Targeting System</h2>
+        <div id="info-turret"></div>
+        <div id="info-camera"></div>
+        <div id="info-target"></div>
+        <div class="mt-2 pt-2 border-t border-gray-600">
+            <p class="text-xs text-gray-400">Mouse is the AprilTag.</p>
+            <p class="text-xs text-gray-400">Green line is turret aim.</p>
+        </div>
+    </div>
+
+    <script>
+        // --- Setup Canvas and Context ---
+        const canvas = document.getElementById('simCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // --- Info Box Elements ---
+        const infoTurret = document.getElementById('info-turret');
+        const infoCamera = document.getElementById('info-camera');
+        const infoTarget = document.getElementById('info-target');
+        const splashScreen = document.getElementById('splashScreen');
+
+        // Hide splash screen after 1.5 seconds
+        setTimeout(() => {
+            splashScreen.style.opacity = '0';
+            // Remove it from layout after transition ends
+            setTimeout(() => {
+                splashScreen.style.display = 'none';
+            }, 1000); // Matches the duration-1000
+        }, 1500);
+
+        // --- Simulation Constants ---
+        const SCALE = 10.0; // 10 pixels = 1 inch
+        
+        // Offset in INCHES from the turret center (+Y is FORWARD)
+        const V_OFFSET_INCHES = {
+            x: -2.5, // "2.5 inch to the left"
+            y: 3.72  // "3.72 inch forward"
+        };
+
+        // --- Simulation State ---
+        let turretCenterPos = { x: 0, y: 0 };
+        let cameraDrawPos = { x: 0, y: 0 };
+        let targetPixelPos = { x: 0, y: 0 };
+
+        // --- Helper Functions ---
+
+        /**
+         * Converts pixel coordinates (from canvas center) to inches (+Y UP).
+         */
+        function pixelsToInches(pixelVec) {
+            return {
+                x: pixelVec.x / SCALE,
+                y: -pixelVec.y / SCALE // Invert Y-axis
+            };
+        }
+
+        /**
+         * Converts inches (+Y UP) to pixel coordinates (from canvas center).
+         */
+        function inchesToPixels(inchVec) {
+            return {
+                x: inchVec.x * SCALE,
+                y: -inchVec.y * SCALE // Invert Y-axis
+            };
+        }
+
+        /**
+         * Draws the background grid.
+         */
+        function drawGrid() {
+            ctx.strokeStyle = 'rgba(75, 85, 99, 0.5)'; // text-gray-600
+            ctx.lineWidth = 1;
+
+            const gridSize = 5 * SCALE; // Grid lines every 5 inches
+
+            // Calculate grid start/end based on canvas size and center
+            const xStart = -turretCenterPos.x;
+            const xEnd = canvas.width - turretCenterPos.x;
+            const yStart = -turretCenterPos.y;
+            const yEnd = canvas.height - turretCenterPos.y;
+
+            // Draw vertical lines
+            for (let x = Math.ceil(xStart / gridSize) * gridSize; x <= xEnd; x += gridSize) {
+                ctx.beginPath();
+                ctx.moveTo(x, yStart);
+                ctx.lineTo(x, yEnd);
+                ctx.stroke();
+            }
+
+            // Draw horizontal lines
+            for (let y = Math.ceil(yStart / gridSize) * gridSize; y <= yEnd; y += gridSize) {
+                ctx.beginPath();
+                ctx.moveTo(xStart, y);
+                ctx.lineTo(xEnd, y);
+                ctx.stroke();
+            }
+            
+            // Draw thicker origin axes
+            ctx.strokeStyle = 'rgba(110, 110, 120, 0.7)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(xStart, 0); ctx.lineTo(xEnd, 0); // X-axis
+            ctx.moveTo(0, yStart); ctx.lineTo(0, yEnd); // Y-axis
+            ctx.stroke();
+        }
+
+        /**
+         * Draws a dashed vector line.
+         */
+        function drawVector(start, end, color) {
+            ctx.beginPath();
+            ctx.setLineDash([5, 5]);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.moveTo(start.x, start.y);
+            ctx.lineTo(end.x, end.y);
+            ctx.stroke();
+            ctx.setLineDash([]); // Reset
+        }
+
+        /**
+         * Draws the main simulation elements.
+         */
+        function draw() {
+            // --- 1. Clear and Prepare Canvas ---
+            // Reset transformation matrix to identity
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.fillStyle = '#111827'; // bg-gray-900
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Translate context to center of screen (our Turret Origin)
+            ctx.translate(turretCenterPos.x, turretCenterPos.y);
+
+            // --- 2. Draw Grid and Static Elements ---
+            drawGrid();
+
+            // --- 3. CORE VECTOR MATH ---
+            
+            // Get target position relative to the TURRET ORIGIN (pixels, Y-down)
+            const targetPixelVec = {
+                x: targetPixelPos.x - turretCenterPos.x,
+                y: targetPixelPos.y - turretCenterPos.y
+            };
+
+            // V_goal: Convert target position to INCHES (+Y up)
+            // This is the vector from the turret to the target.
+            const V_goal_inches = pixelsToInches(targetPixelVec);
+
+            // V_cam: Calculate the vector from the CAMERA to the target.
+            // V_goal = V_offset + V_cam  =>  V_cam = V_goal - V_offset
+            const V_cam_inches = {
+                x: V_goal_inches.x - V_OFFSET_INCHES.x,
+                y: V_goal_inches.y - V_OFFSET_INCHES.y
+            };
+
+            // V_cam_pixels: Convert to pixels for drawing
+            const V_cam_pixels = inchesToPixels(V_cam_inches);
+            const V_cam_draw_end = {
+                x: cameraDrawPos.x + V_cam_pixels.x,
+                y: cameraDrawPos.y + V_cam_pixels.y
+            }
+
+            // --- 4. Calculate Angles ---
+
+            // Turret Angle: The angle of the V_goal vector.
+            // We use atan2(y, x) for a full 360-degree angle.
+            const turretAngleRad = Math.atan2(V_goal_inches.y, V_goal_inches.x);
+            
+            // Camera's "tx" Angle: The angle the camera *thinks* it sees.
+            // This is the angle of V_cam relative to the camera's Y-axis (forward).
+            // So we use atan2(x, y).
+            const cameraTxRad = Math.atan2(V_cam_inches.x, V_cam_inches.y);
+
+            // Convert to degrees for display
+            const turretAngleDeg = turretAngleRad * (180 / Math.PI);
+            const cameraTxDeg = cameraTxRad * (180 / Math.PI);
+
+            // --- 5. Draw Vectors and Aim Line ---
+
+            // V_offset (Turret to Camera)
+            drawVector({x: 0, y: 0}, cameraDrawPos, 'rgba(0, 150, 255, 0.5)'); 
+            
+            // V_cam (Camera to Target)
+            drawVector(cameraDrawPos, targetPixelVec, 'rgba(0, 150, 255, 0.5)');
+
+            // V_goal (Turret to Target)
+            drawVector({x: 0, y: 0}, targetPixelVec, 'rgba(255, 100, 0, 0.5)');
+            
+            // Turret Aim Line (The green line)
+            ctx.beginPath();
+            ctx.strokeStyle = '#10B981'; // text-green-500
+            ctx.lineWidth = 3;
+            ctx.moveTo(0, 0);
+            ctx.lineTo(
+                Math.cos(turretAngleRad) * canvas.width, // Draw a very long line
+                -Math.sin(turretAngleRad) * canvas.width  // -Sin because Y is inverted in canvas draw
+            );
+            ctx.stroke();
+
+            // --- 6. Draw Objects ---
+
+            // Draw Turret (at origin 0,0)
+            ctx.fillStyle = '#D1D5DB'; // text-gray-300
+            ctx.beginPath();
+            ctx.arc(0, 0, 1 * SCALE, 0, 2 * Math.PI);
+            ctx.fill();
+            ctx.strokeStyle = '#4B5563'; // text-gray-600
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Draw Camera
+            ctx.fillStyle = '#3B82F6'; // text-blue-500
+            ctx.beginPath();
+            ctx.arc(cameraDrawPos.x, cameraDrawPos.y, 0.5 * SCALE, 0, 2 * Math.PI);
+            ctx.fill();
+
+            // Draw Target (at mouse pos)
+            ctx.fillStyle = '#F59E0B'; // text-yellow-500
+            ctx.beginPath();
+            ctx.arc(targetPixelVec.x, targetPixelVec.y, 0.75 * SCALE, 0, 2 * Math.PI);
+            ctx.fill();
+
+            // --- 7. Update Info Box ---
+            infoTurret.innerHTML = `Turret Angle: ${turretAngleDeg.toFixed(2)}°`;
+            infoCamera.innerHTML = `Camera 'tx': &nbsp;${cameraTxDeg.toFixed(2)}°`;
+            infoTarget.innerHTML = `Target (X,Y): ${V_goal_inches.x.toFixed(1)}, ${V_goal_inches.y.toFixed(1)} in`;
+
+            // --- 8. Request Next Frame ---
+            requestAnimationFrame(draw);
+        }
+
+        /**
+         * Handles window resize.
+         */
+        function onResize() {
+            // Set canvas size to fill window
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = window.innerWidth * dpr;
+            canvas.height = window.innerHeight * dpr;
+            
+            // Set CSS size to fill window
+            canvas.style.width = `${window.innerWidth}px`;
+            canvas.style.height = `${window.innerHeight}px`;
+
+            // Scale the context for high-DPI displays
+            ctx.scale(dpr, dpr);
+
+            // Recalculate center (in CSS pixels)
+            turretCenterPos = {
+                x: window.innerWidth / 2,
+                y: window.innerHeight / 2
+            };
+
+            // Recalculate camera draw position (in CSS pixels)
+            // Note: We use inchesToPixels which applies SCALE, but we need
+            // to apply the pixel math from the TURRET_CENTER_POS.
+            const camOffsetPixels = inchesToPixels(V_OFFSET_INCHES);
+            cameraDrawPos = {
+                x: camOffsetPixels.x,
+                y: camOffsetPixels.y
+            };
+        }
+
+        // --- Event Listeners ---
+
+        window.addEventListener('resize', onResize);
+
+        window.addEventListener('mousemove', (e) => {
+            targetPixelPos = { x: e.clientX, y: e.clientY };
+        });
+        
+        // Handle touch events for mobile
+        window.addEventListener('touchmove', (e) => {
+            e.preventDefault(); // Prevent scrolling
+            if (e.touches.length > 0) {
+                targetPixelPos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            }
+        }, { passive: false });
+
+        // --- Start Simulation ---
+        onResize(); // Initial setup
+        draw(); // Start the loop
+    </script>
+</body>
+</html>
